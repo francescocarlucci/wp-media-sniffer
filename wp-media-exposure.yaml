@@ -1,0 +1,89 @@
+id: wp-media-exposure
+
+info:
+  name: WordPress REST API - Media File Enumeration
+  author: francescocarlucci
+  severity: info
+  description: |
+    The WordPress media library can be listed through the public REST API. This
+    is the WordPress default and is not a vulnerability by itself, but it can
+    reveal files that were never meant to be public. By default the template only
+    checks for the listing. With "-var mode=list" it walks the result pages and
+    returns files whose extension suggests they should be reviewed.
+  reference:
+    - https://github.com/francescocarlucci/wp-media-sniffer
+    - https://developer.wordpress.org/rest-api/reference/media/
+  classification:
+    cwe-id: CWE-200
+    cpe: cpe:2.3:a:wordpress:wordpress:*:*:*:*:*:*:*:*
+  metadata:
+    vendor: wordpress
+    product: wordpress
+    shodan-query: http.component:"wordpress"
+  tags: wordpress,wp,exposure,misconfig
+
+variables:
+  mode: "probe"      # probe | list
+  max_pages: "10"    # per media type, 100 files per page
+
+flow: |
+  if (http(1) && template["mode"] == "list") {
+    const max = parseInt(template["max_pages"]) || 10;
+    for (const kind of ["application", "text"]) {
+      set("media_kind", kind);
+      let pages = 1;
+      for (let p = 1; p <= pages && p <= max; p++) {
+        set("page_num", p);
+        set("total_pages", "0");
+        http(2);
+        pages = parseInt(template["total_pages"]) || 0;
+      }
+    }
+  }
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/wp-json/wp/v2/media?per_page=1"
+
+    matchers:
+      - type: dsl
+        name: media-listing-public
+        dsl:
+          - 'status_code == 200'
+          - 'contains(body, "\"source_url\":")'
+          - 'contains(body, "\"media_type\":")'
+        condition: and
+
+    extractors:
+      - type: dsl
+        name: summary
+        dsl:
+          - 'x_wp_total + " media files listed, run with -var mode=list to check for potentially private files"'
+
+  - method: GET
+    path:
+      - "{{BaseURL}}/wp-json/wp/v2/media?per_page=100&page={{page_num}}&media_type={{media_kind}}&_fields=source_url"
+
+    matchers:
+      - type: dsl
+        name: potentially-sensitive-files
+        dsl:
+          - 'status_code == 200'
+          - 'regex("(?i)\"source_url\":\"[^\"]+[.](txt|csv|zip|sql|log|json|xml|xlsx?|docx?|gz|tar|rar|7z|bak)\"", body)'
+        condition: and
+
+    extractors:
+      - type: regex
+        name: total_pages
+        part: header
+        internal: true
+        group: 1
+        regex:
+          - '(?i)x-wp-totalpages:\s*(\d+)'
+
+      - type: json
+        name: files
+        part: body
+        json:
+          - '.[].source_url | select(test("\\.(txt|csv|zip|sql|log|json|xml|xlsx?|docx?|gz|tar|rar|7z|bak)$"; "i"))'
